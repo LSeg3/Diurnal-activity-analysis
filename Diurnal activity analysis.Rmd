@@ -1,0 +1,1099 @@
+---
+title: "Diurnal Activity analysis"
+output: html_notebook
+---
+
+# Loading the libraries
+
+```{r}
+library(tidyr)
+library(dplyr)
+library(lubridate)
+library(survival)
+library(ggplot2)
+library(forcats)
+library(survminer)
+library(emmeans)
+library(googlesheets4)
+library(forcats)
+library(scales)
+library(ggridges)
+library(NRES803)
+library(MASS)
+library(RColorBrewer)
+library(nlme)
+library(gridExtra)
+library(pscl)
+library(glmmADMB)
+library(ordinal)
+library(purrr)
+library(lme4)
+library(pscl)
+library(sjPlot)
+library(ggeffects)
+library(DHARMa)
+library(grid)
+```
+
+# Getting data 
+
+## Signing up to my google account and getting the data sheet
+
+I just need to run this line to give access to my google account to tidy verse to be able to work on the google sheet more easily
+
+```{r, message=FALSE}
+gs4_auth(email="laurasegura.bio@gmail.com")
+
+```
+
+```{r}
+
+data<-read_sheet('https://docs.google.com/spreadsheets/d/1A8WTomc5c3l5xX3ZSnJoAV-uPuUVoim1g9wf6VQqkss/edit?gid=2090352712#gid=2090352712', sheet="Act_diurna", na = c("", "NA","NULL", NULL))
+
+
+
+#Removing the first 3 example rows and the rows observations not part of the census, but extra info from the colony size census
+data<-data[-c(1:18),]
+
+
+data<-data%>%
+  mutate(colony=as.factor(colony),
+         date=dmy(date),
+         time2=format(as.POSIXct(time2), format="%H:%M"),
+         time3=hm(time),
+         temp=as.numeric(temp),
+         hum=as.numeric(hum),
+         cycle=as.factor(cycle),
+         beh=as.factor(behavior),
+         counts=as.numeric(counts),
+         total=as.numeric(total)
+         ) %>%
+  mutate(binom=if_else(counts>0,1,0))
+  
+  
+
+str(data)
+
+
+        
+```
+
+# Analizing each behavior
+
+## FEEDING
+
+### Counts
+```{r}
+fed<-data %>% filter(beh=="A")
+
+p3<-ggplot(data=fed, aes(x=cycle, y=counts))+geom_boxplot(size=1.1) +
+  geom_point(shape=1, alpha=0.3, size=2, color="red")+ 
+  geom_line(aes(group=colony),color="red",  alpha=0.3, size=0.7)+ 
+  scale_y_continuous(name="Number of individuals",  breaks=seq(0,10,2))+
+  labs(x = "Time period", y = "Number of individuals", title = NULL) +
+  theme_classic(base_size = 18)
+p3
+ggsave("Feeding_counts.png",plot = last_plot(),width=8, height=6, units="in" )
+
+# GLMM with poisson
+f1<-glmer(counts~cycle+(1|colony), data=fed, family=poisson)
+summary(f1) #AIC 164 Deviance: 158.4, resid df:57
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+plot(f1, add.smooth=FALSE, which=1)
+E<-resid(f1)
+hist(E, xlab="Residuals", main="")
+plot(fed$cycle, E, xlab="cycle", ylab="residuals")
+
+t1<-simulateResiduals(f1)
+plot(t1)
+
+
+f2<-glmmPQL(counts~cycle, random=~1|colony, family="poisson", data=fed)
+summary(f2)
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+plot(f2, add.smooth=FALSE, which=1)
+E<-resid(f2)
+hist(E, xlab="Residuals", main="")
+plot(fed$cycle, E, xlab="cycle", ylab="residuals")
+
+
+# There are many zeroes on day, and residuals dont look too good... trying negavitve binomial
+
+# GLMM negative binomial
+f3<-glm.nb(counts ~ cycle, data=fed, na.action = na.omit)
+summary(f3) #Only used to get the theta value, but we need to include the random effect so f4 is more appropiate
+
+
+f4<-glmmPQL(counts~cycle, random=~1|colony, family=negative.binomial(theta=0.2273, link=log), data=fed)
+summary(f4) 
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+plot(f4, add.smooth=FALSE, which=1)
+E<-resid(f4)
+hist(E, xlab="Residuals", main="")
+plot(fed$cycle, E, xlab="cycle", ylab="residuals")
+
+# the distribution of the residuals still doesnt look good
+
+# Trying a different function for the same model
+
+f4a<-glmer.nb(counts~cycle+(1|colony), data=fed)
+summary(f4a) #AIC 152.4 Deviance: 144.4, resid df:56
+
+
+m.glm <- glm.nb(counts ~ cycle, data=fed, trace=TRUE)
+## The neg.binomial theta parameter:
+getME(f4a, "glmer.nb.theta")
+LL <- logLik(f4a)
+## mixed model has 1 additional parameter (RE variance)
+stopifnot(attr(LL,"df")==attr(logLik(m.glm),"df")+1)
+#plot(f4a, resid(.) ~ g)# works, as long as data 'dd' is found
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f4b, add.smooth=FALSE, which=1)
+E<-resid(f4a)
+hist(E, xlab="Residuals", main="")
+plot(fed$cycle, E, xlab="cycle", ylab="residuals")
+
+t4<-simulateResiduals(f4a)
+plot(t4)
+
+# Using glmmTMB
+library(glmmTMB)
+f4b<-glmmTMB(counts~ cycle + (1|colony), data = fed,
+        family = "nbinom2",
+        ziformula= ~ 1)
+summary(f4b) #AIC 152.7 Deviance: 142.7, resid df:55
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f4b, add.smooth=FALSE, which=1)
+E<-resid(f4b)
+hist(E, xlab="Residuals", main="")
+plot(fed$cycle, E, xlab="cycle", ylab="residuals")
+
+t4b<-simulateResiduals(f4b)
+plot(t4b)
+
+
+# Zero inflated with poisson and colony as random factor
+library(glmmADMB)
+
+f5<- glmmadmb (counts ~ cycle + (1|colony), data = fed, zeroInflation = TRUE, family = "poisson")
+summary(f5) #AIC 154.8 
+
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f5, add.smooth=FALSE, which=1)
+E<-resid(f5)
+hist(E, xlab="Residuals", main="")
+plot(fed$cycle, E, xlab="cycle", ylab="residuals")
+
+#t5<-simulateResiduals(f5)
+#plot(t5)
+
+# the distribution of the residuals still doesnt look good
+
+# Zero inflated with neg binomial and colony as random factor
+
+f6<- glmmadmb (counts ~ cycle + (1|colony), data = fed, zeroInflation = TRUE, family = "nbinom")
+summary(f6) #AIC 152.7
+
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f5, add.smooth=FALSE, which=1)
+E<-resid(f6)
+hist(E, xlab="Residuals", main="")
+plot(fed$cycle, E, xlab="cycle", ylab="residuals")
+
+
+
+# Final model
+summary(f4a)
+
+p1<-plot_model(f4a, type = "emm", terms=c("cycle"), show.data=F, show.p=T, show.values = T, axis.lim = c(0,1), dot.size=5, dot.alpha=0.2)  +
+  labs(x = "Time of day (min)", y = "Predicted probability of chelaes exposed", title = NULL) +
+  theme_classic(base_size = 18)
+p1
+```
+
+Conclusion: 
+  
+  there is no difference on the number of individuals observed feeding between day and night
+
+### Binomial
+```{r}
+
+b1<-glmer(binom~cycle+(1|colony), data=fed, family=binomial)
+summary(b1)
+
+# Checking model residuals
+t1<-simulateResiduals(b1)
+plot(t1)
+
+plot_model(b1, type = "pred", terms=c("cycle"), show.data=F, show.p=T, show.values = T, axis.lim = c(0,1))  +
+  labs(x = "Time period", y = "Predicted Probability of Feeding", title = NULL) +
+  theme_classic(base_size = 18)
+
+
+ggsave("Feeding_binom.png",plot = last_plot(),width=8, height=6, units="in" )
+```
+
+
+
+
+## CHELAES EXPOSED
+### Counts
+```{r}
+chel<-data %>% filter(beh=="Q")
+
+p2<-ggplot(data=chel, aes(x=cycle, y=counts))+geom_boxplot(size=1.1) +
+  geom_point(shape=1, alpha=0.3, size=2, color="red")+ 
+  geom_line(aes(group=colony),color="red",  alpha=0.3, size=0.7)+ 
+  scale_y_continuous(name="Number of individuals",  breaks=seq(0,40,5), limits=c(0,40))+
+  labs(x = "Time period", y = "Number of individuals", title = NULL) +
+  theme_classic(base_size = 18)
+p2
+ggsave("Chelaes_counts.png",plot = last_plot(),width=8, height=6, units="in" )
+
+# GLMM with poisson
+f1<-glmer(counts~cycle+(1|colony), data=chel, family=poisson)
+summary(f1) #AIC 227.5 Deviance: 221.5, resid df:57
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+plot(f1, add.smooth=FALSE, which=1)
+E<-resid(f1)
+hist(E, xlab="Residuals", main="")
+plot(chel$cycle, E, xlab="cycle", ylab="residuals")
+
+t1<-simulateResiduals(f1)
+plot(t1)
+
+f2<-glmmPQL(counts~cycle, random=~1|colony, family="poisson", data=chel)
+summary(f2)
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+plot(f2, add.smooth=FALSE, which=1)
+E<-resid(f2)
+hist(E, xlab="Residuals", main="")
+plot(chel$cycle, E, xlab="cycle", ylab="residuals")
+
+#t2<-simulateResiduals(f2)
+#plot(t2)
+
+# There are many zeroes on day, and residuals dont look too good... trying negative binomial
+
+# GLMM negative binomial
+f3<-glm.nb(counts ~ cycle, data=chel, na.action = na.omit)
+summary(f3) #Only used to get the theta value, but we need to include the random effect so f4 is more appropiate
+
+
+f4<-glmmPQL(counts~cycle, random=~1|colony, family=negative.binomial(theta=0.510, link=log), data=chel)
+summary(f4) 
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+plot(f4, add.smooth=FALSE, which=1)
+E<-resid(f4)
+hist(E, xlab="Residuals", main="")
+plot(chel$cycle, E, xlab="cycle", ylab="residuals")
+
+# the distribution of the residuals still doesnt look good
+
+# Trying a different function for the same model
+
+f4a<-glmer.nb(counts~cycle+(1|colony), data=chel)
+summary(f4a) #AIC 229.0 Deviance: 221, resid df:56
+
+m.glm <- glm.nb(counts ~ cycle, data=chel, trace=TRUE)
+## The neg.binomial theta parameter:
+getME(f4a, "glmer.nb.theta")
+LL <- logLik(f4a)
+## mixed model has 1 additional parameter (RE variance)
+stopifnot(attr(LL,"df")==attr(logLik(m.glm),"df")+1)
+#plot(f4a, resid(.) ~ g)# works, as long as data 'dd' is found
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f4b, add.smooth=FALSE, which=1)
+E<-resid(f4a)
+hist(E, xlab="Residuals", main="")
+plot(chel$cycle, E, xlab="cycle", ylab="residuals")
+
+t4<-simulateResiduals(f4a)
+plot(t4)
+
+# Using glmmTMB
+library(glmmTMB)
+f4b<-glmmTMB(counts~ cycle + (1|colony), data = chel,
+        family = "nbinom2",
+        ziformula= ~ 1)
+summary(f4b) #AIC 225.2 Deviance: 215.2, resid df:55
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f4b, add.smooth=FALSE, which=1)
+E<-resid(f4b)
+hist(E, xlab="Residuals", main="")
+plot(chel$cycle, E, xlab="cycle", ylab="residuals")
+
+t4b<-simulateResiduals(f4b)
+plot(t4b)
+
+# Zero inflated with poisson and colony as random factor
+library(glmmADMB)
+
+f5<- glmmadmb (counts ~ cycle + (1|colony), data = chel, zeroInflation = TRUE, family = "poisson")
+summary(f5) #AIC 245.3 
+
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f5, add.smooth=FALSE, which=1)
+E<-resid(f5)
+hist(E, xlab="Residuals", main="")
+plot(chel$cycle, E, xlab="cycle", ylab="residuals")
+
+#t5<-simulateResiduals(f5)
+#plot(t5)
+
+# the distribution of the residuals still doesnt look good
+
+# Zero inflated with neg binomial and colony as random factor
+
+f6<- glmmadmb (counts ~ cycle + (1|colony), data = chel, zeroInflation = TRUE, family = "nbinom")
+summary(f6) #AIC 62.4
+
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f5, add.smooth=FALSE, which=1)
+E<-resid(f6)
+hist(E, xlab="Residuals", main="")
+plot(chel$cycle, E, xlab="cycle", ylab="residuals")
+
+#t6<-simulateResiduals(f6)
+#plot(t6)
+
+# Final model
+summary(f6)
+
+plot_model(f6, type = "eff", terms=c("cycle"), show.data=T, show.p=T, axis.lim = c(0,40))+
+  #scale_y_continuous(name="Predicted number of Chelaes exposed",  breaks=seq(0,100,10))  +
+  labs(x = "Time period", y = "Predicted Numbber of individuals", title = NULL) +
+  theme_classic(base_size = 18) 
+ggsave("Chelaes_predcount.png",plot = last_plot(),width=8, height=6, units="in" )
+ggpredict(f6)
+ggeffect(f6)
+plot_model(f6, type = "resid")
+
+
+```
+Conclusion: 
+There are more individuals exposing their chelaes at night that during the day 
+
+### Binomial
+```{r}
+
+b1<-glmer(binom~cycle+(1|colony), data=chel,family=binomial)
+summary(b1)
+
+
+# Checking model residuals
+t1<-simulateResiduals(b1)
+plot(t1)
+
+
+plot_model(b1, type = "pred", terms=c("cycle"), show.data=F, show.p=T, axis.lim = c(0,1))  +
+  labs(x = "Time period", y = "Predicted Probability of Chelaes exposed", title = NULL) +
+  theme_classic(base_size = 18)
+
+ggsave("Chelaes_binom.png",plot = last_plot(),width=8, height=6, units="in" )
+
+
+chelbin<-chel %>% group_by(colony,binom) %>%
+  summarize(count=n())
+chelbin
+chelbin$Count<-as.factor(chelbin$count)
+summary(chelbin)
+# 15 colonies had variation in the presence/absence between day and night
+# and the other half (15) had pseudoscorpions peeking out at both times
+ggplot(chelbin, aes(x=colony, y=binom))+geom_point(aes(size=Count, color=Count))  + 
+  scale_color_manual(values=c("#807dba", "#3f007d" ))+ scale_size_manual(values=c(2.5,5))+
+  theme_classic(base_size = 18) +theme(legend.position = "top", axis.text.x=element_text(angle=90, hjust=1)) + 
+  ylab("Presence of behavior") + xlab("Colony")
+```
+
+
+## PEEKING OUT
+### Counts
+```{r}
+peek<-data %>% filter(beh=="S")
+
+p1<-ggplot(data=peek, aes(x=cycle, y=counts))+geom_boxplot(size=1.1) +
+  geom_point(shape=1, alpha=0.3, size=2, color="red")+ 
+  geom_line(aes(group=colony),color="red",  alpha=0.3, size=0.7)+ 
+  scale_y_continuous(name="Number of individuals",  breaks=seq(0,20,5), limits=c(0,20))+
+  labs(x = "Time period", y = "Number of individuals", title = NULL) +
+  theme_classic(base_size = 18)
+p1
+ggsave("Peeking_counts.png",plot = last_plot(),width=8, height=6, units="in" )
+
+# GLMM with poisson
+f1<-glmer(counts~cycle+(1|colony), data=peek, family=poisson)
+summary(f1) #AIC 182.1 Deviance: 176.1, resid df:57
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+plot(f1, add.smooth=FALSE, which=1)
+E<-resid(f1)
+hist(E, xlab="Residuals", main="")
+plot(peek$cycle, E, xlab="cycle", ylab="residuals")
+
+t1<-simulateResiduals(f1)
+plot(t1)
+
+f2<-glmmPQL(counts~cycle, random=~1|colony, family="poisson", data=peek)
+summary(f2)
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+plot(f2, add.smooth=FALSE, which=1)
+E<-resid(f2)
+hist(E, xlab="Residuals", main="")
+plot(peek$cycle, E, xlab="cycle", ylab="residuals")
+
+#t2<-simulateResiduals(f2)
+#plot(t2)
+
+# There are many zeroes on day, and residuals dont look too good... trying negative binomial
+
+# GLMM negative binomial
+f3<-glm.nb(counts ~ cycle, data=peek, na.action = na.omit)
+summary(f3) #Only used to get the theta value, but we need to include the random effect so f4 is more appropiate
+
+
+f4<-glmmPQL(counts~cycle, random=~1|colony, family=negative.binomial(theta=0.410, link=log), data=peek)
+summary(f4) 
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+plot(f4, add.smooth=FALSE, which=1)
+E<-resid(f4)
+hist(E, xlab="Residuals", main="")
+plot(peek$cycle, E, xlab="cycle", ylab="residuals")
+
+#t4<-simulateResiduals(f4)
+#plot(t4)
+
+# the distribution of the residuals still doesnt look good
+
+# Trying a different function for the same model
+
+f4a<-glmer.nb(counts~cycle+(1|colony), data=peek)
+summary(f4a) #AIC 180.5 Deviance: 172.5, resid df:56
+
+m.glm <- glm.nb(counts ~ cycle, data=peek, trace=TRUE)
+## The neg.binomial theta parameter:
+getME(f4a, "glmer.nb.theta")
+LL <- logLik(f4a)
+## mixed model has 1 additional parameter (RE variance)
+stopifnot(attr(LL,"df")==attr(logLik(m.glm),"df")+1)
+#plot(f4a, resid(.) ~ g)# works, as long as data 'dd' is found
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f4b, add.smooth=FALSE, which=1)
+E<-resid(f4a)
+hist(E, xlab="Residuals", main="")
+plot(peek$cycle, E, xlab="cycle", ylab="residuals")
+
+t4<-simulateResiduals(f4a)
+plot(t4)
+
+# Using glmmTMB
+library(glmmTMB)
+f4b<-glmmTMB(counts~ cycle + (1|colony), data = peek,
+        family = "nbinom2",
+        ziformula= ~ 1)
+summary(f4b) #AIC 183 Deviance: 173, resid df:55
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f4b, add.smooth=FALSE, which=1)
+E<-resid(f4b)
+hist(E, xlab="Residuals", main="")
+plot(peek$cycle, E, xlab="cycle", ylab="residuals")
+
+#t4b<-simulateResiduals(f4b)
+#plot(t4b)
+
+# Zero inflated with poisson and colony as random factor
+library(glmmADMB)
+
+f5<- glmmadmb (counts ~ cycle + (1|colony), data = peek, zeroInflation = TRUE, family = "poisson")
+summary(f5) #AIC 245.3 
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f5, add.smooth=FALSE, which=1)
+E<-resid(f5)
+hist(E, xlab="Residuals", main="")
+plot(peek$cycle, E, xlab="cycle", ylab="residuals")
+
+#t5<-simulateResiduals(f5)
+#plot(t5)
+
+# the distribution of the residuals still doesnt look good
+
+# Zero inflated with neg binomial and colony as random factor
+
+f6<- glmmadmb (counts ~ cycle + (1|colony), data = peek, zeroInflation = TRUE, family = "nbinom")
+summary(f6) #AIC 62.4
+
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f5, add.smooth=FALSE, which=1)
+E<-resid(f6)
+hist(E, xlab="Residuals", main="")
+plot(peek$cycle, E, xlab="cycle", ylab="residuals")
+
+#t6<-simulateResiduals(f6)
+#plot(t6)
+
+# Final model
+summary(f6)
+
+plot_model(f6, type = "pred", terms=c("cycle"), show.data=F, show.p=T, axis.lim = c(0,1))+
+  #scale_y_continuous(name="Predicted probability of Peeking",  breaks=seq(0,100,10))  +
+  labs(x = "Time period", y = "Predicted Probability of Peeking", title = NULL) +
+  theme_classic(base_size = 18) 
+```
+Conclusion: 
+There are more individuals exposing peeking out at night that during the day 
+
+### Binomial
+```{r}
+
+b1<-glmer(binom~cycle+(1|colony), data=peek,family=binomial)
+summary(b1)
+
+# Checking model residuals
+t1<-simulateResiduals(b1)
+plot(t1)
+
+plot_model(b1, type = "pred", terms=c("cycle"), show.data=F, show.p=T, axis.lim = c(0,1))+
+  #scale_y_continuous(name="Predicted probability of Peeking",  breaks=seq(0,100,10))  +
+  labs(x = "Time period", y = "Predicted Probability of Peeking", title = NULL) +
+  theme_classic(base_size = 18) 
+
+
+ggsave("Peeking_binom.png",plot = last_plot(),width=8, height=6, units="in" )
+
+ggpredict(b1)
+ggpredict(f6)
+
+
+peekbin<-peek %>% group_by(colony,binom) %>%
+  summarize(count=n())
+peekbin
+peekbin$Count<-as.factor(peekbin$count)
+summary(peekbin)
+# 12 colonies had variation in the presence/absence between day and night
+# But the majority of colonies (18) had pseudoscorpions peeking out at both times
+
+ggplot(peekbin, aes(x=colony, y=binom))+geom_point(aes(size=Count, color=Count))  + 
+  scale_color_manual(values=c("#807dba", "#3f007d" ))+ scale_size_manual(values=c(2.5,5))+
+  theme_classic(base_size = 18) +theme(legend.position = "top", axis.text.x=element_text(angle=90, hjust=1)) + 
+  ylab("Presence of behavior") + xlab("Colony")
+
+ggsave("Peeking_binom_raw.png",plot = last_plot(),width=8, height=6, units="in" )
+
+peekbin%>%ggplot(aes(x=reorder(colony, -count), y=count, fill=as.factor(binom)))+
+  geom_bar(stat="identity", position = position_fill(reverse = TRUE)) + 
+  scale_fill_manual(values=c("#807dba", "#3f007d" )) + 
+  ylab("Proportion") + xlab("Colony")+
+  guides(fill=guide_legend(title= "Presence")) +
+  theme_classic(base_size = 18) +theme(legend.position = "top", axis.text.x=element_text(angle=90, hjust=1))
+ggsave("Peeking_binom_raw2.png",plot = last_plot(),width=8, height=6, units="in" )
+
+```
+
+## OUTSIDE 2:
+Combining walking and outside
+
+
+### Counts
+```{r}
+out<-data %>%filter(grepl("F|C", beh))
+
+out<-out%>%group_by(colony, cycle) %>% summarize(counts=sum(counts)) %>%
+  mutate(binom=if_else(counts>0,1,0))
+
+p4<-ggplot(data=out, aes(x=cycle, y=counts))+geom_boxplot() +
+  geom_point(shape=1, alpha=0.3, size=2, color="red")+ 
+  geom_line(aes(group=colony),color="red",  alpha=0.3, size=0.7)+ 
+  scale_y_continuous(name="Number of individuals",  breaks=seq(0,20,5), limits=c(0,20))+
+  labs(x = "Time period", y = "Number of individuals", title = NULL) +
+  theme_classic(base_size = 18)
+p4
+ggsave("Out2_counts.png",plot = last_plot(),width=8, height=6, units="in" )
+
+# GLMM with poisson
+f1<-glmer(counts~cycle+(1|colony), data=out, family=poisson)
+summary(f1) #AIC 82 Deviance: 76, resid df:57
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+plot(f1, add.smooth=FALSE, which=1)
+E<-resid(f1)
+hist(E, xlab="Residuals", main="")
+plot(out$cycle, E, xlab="cycle", ylab="residuals")
+
+t1<-simulateResiduals(f1)
+plot(t1)
+
+f2<-glmmPQL(counts~cycle, random=~1|colony, family="poisson", data=out)
+summary(f2)
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+plot(f2, add.smooth=FALSE, which=1)
+E<-resid(f2)
+hist(E, xlab="Residuals", main="")
+plot(out$cycle, E, xlab="cycle", ylab="residuals")
+
+#t2<-simulateResiduals(f2)
+#plot(t2)
+
+# There are many zeroes on day, and residuals dont look too good... trying negative binomial
+
+# GLMM negative binomial
+f3<-glm.nb(counts ~ cycle, data=out, na.action = na.omit)
+summary(f3) #Only used to get the theta value, but we need to include the random effect so f4 is more appropiate
+
+
+f4<-glmmPQL(counts~cycle, random=~1|colony, family=negative.binomial(theta=0.0459, link=log), data=out)
+summary(f4) 
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+plot(f4, add.smooth=FALSE, which=1)
+E<-resid(f4)
+hist(E, xlab="Residuals", main="")
+plot(out$cycle, E, xlab="cycle", ylab="residuals")
+
+#t4<-simulateResiduals(f4)
+#plot(t4)
+
+# the distribution of the residuals still doesnt look good
+
+# Trying a different function for the same model
+
+f4a<-glmer.nb(counts~cycle+(1|colony), data=out)
+summary(f4a) #AIC 41 Deviance: 33, resid df:56
+
+m.glm <- glm.nb(counts ~ cycle, data=out, trace=TRUE)
+## The neg.binomial theta parameter:
+getME(f4a, "glmer.nb.theta")
+LL <- logLik(f4a)
+## mixed model has 1 additional parameter (RE variance)
+stopifnot(attr(LL,"df")==attr(logLik(m.glm),"df")+1)
+#plot(f4a, resid(.) ~ g)# works, as long as data 'dd' is found
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f4b, add.smooth=FALSE, which=1)
+E<-resid(f4a)
+hist(E, xlab="Residuals", main="")
+plot(out$cycle, E, xlab="cycle", ylab="residuals")
+
+t4<-simulateResiduals(f4a)
+plot(t4)
+
+# Using glmmTMB
+library(glmmTMB)
+f4b<-glmmTMB(counts~ cycle + (1|colony), data = out,
+        family = "nbinom2",
+        ziformula= ~ 1)
+summary(f4b) #AIC 82.2 Deviance:72.2, resid df:55
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f4b, add.smooth=FALSE, which=1)
+E<-resid(f4b)
+hist(E, xlab="Residuals", main="")
+plot(out$cycle, E, xlab="cycle", ylab="residuals")
+
+#t4b<-simulateResiduals(f4b)
+#plot(t4b)
+
+# Zero inflated with poisson and colony as random factor
+library(glmmADMB)
+
+#f5<- glmmadmb (counts ~ cycle + (1|colony), data = out, zeroInflation = TRUE, family = "poisson")
+#summary(f5) # Gave an error
+
+
+#op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f5, add.smooth=FALSE, which=1)
+#E<-resid(f5)
+#hist(E, xlab="Residuals", main="")
+#plot(out$cycle, E, xlab="cycle", ylab="residuals")
+
+# the distribution of the residuals still doesnt look good
+
+# Zero inflated with neg binomial and colony as random factor
+
+#f6<- glmmadmb (counts ~ cycle + (1|colony), data = out, zeroInflation = TRUE, family = "nbinom")
+#summary(f6) #Gave an error
+
+
+
+#op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f5, add.smooth=FALSE, which=1)
+#E<-resid(f6)
+#hist(E, xlab="Residuals", main="")
+#plot(out$cycle, E, xlab="cycle", ylab="residuals")
+
+
+
+# Final model
+summary(f1)
+
+plot_model(f1, type = "pred", terms=c("cycle"), show.data=F, show.p=T, axis.lim = c(0,1))+
+  #scale_y_continuous(name="Predicted probability of Peeking",  breaks=seq(0,100,10))  +
+  labs(x = "Time period", y = "Predicted Probability of Peeking", title = NULL) +
+  theme_classic(base_size = 18) 
+ggpredict(f1)
+```
+Conclusion: 
+There is no difference on the number of individuals outside between day and night, it is very close to zero in both cases
+
+### Binomial
+```{r}
+
+b1<-glmer(binom~cycle+(1|colony), data=out,family=binomial)
+summary(b1)
+
+b2<-glm(binom~cycle, data=out,family=binomial)
+summary(b2)
+
+anova(b1,b2)
+
+# The random factor is not contributing to the model, the simpler model is b2
+
+summary(b2)
+
+# Checking model residuals
+t2<-simulateResiduals(b2)
+plot(t2)
+
+plot_model(b2, type = "pred", terms=c("cycle"), show.data=F, show.p=T, axis.lim = c(0,1))+
+  #scale_y_continuous(name="Predicted probability of Peeking",  breaks=seq(0,100,10))  +
+  labs(x = "Time period", y = "Predicted Probability of Peeking", title = NULL) +
+  theme_classic(base_size = 18) 
+
+
+ggsave("Outside2_binom.png",plot = last_plot(),width=8, height=6, units="in" )
+
+ggpredict(b1)
+ggpredict(f6)
+
+```
+
+
+
+
+## WALKING
+
+### Counts
+```{r}
+walk<-data %>% filter(beh=="C")
+
+ggplot(data=walk, aes(x=cycle, y=counts))+geom_boxplot(size=1.1) +
+  geom_point(shape=1, alpha=0.3, size=2, color="red")+ 
+  geom_line(aes(group=colony),color="red",  alpha=0.3, size=0.7)+ 
+  scale_y_continuous(name="Number of individuals",  breaks=seq(0,10,2), limits=c(0,10))+
+  labs(x = "Time period", y = "Number of individuals", title = NULL) +
+  theme_classic(base_size = 18)
+
+ggsave("Walking_counts.png",plot = last_plot(),width=8, height=6, units="in" )
+
+# GLMM with poisson
+f1<-glmer(counts~cycle+(1|colony), data=walk, family=poisson)
+summary(f1) #AIC 58.5 Deviance: 52.5, resid df:57
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+plot(f1, add.smooth=FALSE, which=1)
+E<-resid(f1)
+hist(E, xlab="Residuals", main="")
+plot(walk$cycle, E, xlab="cycle", ylab="residuals")
+
+f2<-glmmPQL(counts~cycle, random=~1|colony, family="poisson", data=walk)
+summary(f2)
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+plot(f2, add.smooth=FALSE, which=1)
+E<-resid(f2)
+hist(E, xlab="Residuals", main="")
+plot(walk$cycle, E, xlab="cycle", ylab="residuals")
+
+
+# There are many zeroes on day, and residuals dont look too good... trying negative binomial
+
+# GLMM negative binomial
+f3<-glm.nb(counts ~ cycle, data=walk, na.action = na.omit)
+summary(f3) #Only used to get the theta value, but we need to include the random effect so f4 is more appropiate
+
+
+f4<-glmmPQL(counts~cycle, random=~1|colony, family=negative.binomial(theta=2.52, link=log), data=walk)
+summary(f4) 
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+plot(f4, add.smooth=FALSE, which=1)
+E<-resid(f4)
+hist(E, xlab="Residuals", main="")
+plot(walk$cycle, E, xlab="cycle", ylab="residuals")
+
+# the distribution of the residuals still doesnt look good
+
+# Trying a different function for the same model
+
+f4a<-glmer.nb(counts~cycle+(1|colony), data=walk)
+summary(f4a) #AIC 60.4 Deviance: 52.4, resid df:56
+
+m.glm <- glm.nb(counts ~ cycle, data=walk, trace=TRUE)
+## The neg.binomial theta parameter:
+getME(f4a, "glmer.nb.theta")
+LL <- logLik(f4a)
+## mixed model has 1 additional parameter (RE variance)
+stopifnot(attr(LL,"df")==attr(logLik(m.glm),"df")+1)
+#plot(f4a, resid(.) ~ g)# works, as long as data 'dd' is found
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f4b, add.smooth=FALSE, which=1)
+E<-resid(f4a)
+hist(E, xlab="Residuals", main="")
+plot(walk$cycle, E, xlab="cycle", ylab="residuals")
+
+# Using glmmTMB
+library(glmmTMB)
+f4b<-glmmTMB(counts~ cycle + (1|colony), data = walk,
+        family = "nbinom2",
+        ziformula= ~ 1)
+summary(f4b) #AIC NA Deviance: NA, resid df:55
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f4b, add.smooth=FALSE, which=1)
+E<-resid(f4b)
+hist(E, xlab="Residuals", main="")
+plot(walk$cycle, E, xlab="cycle", ylab="residuals")
+
+
+# Zero inflated with poisson and colony as random factor
+library(glmmADMB)
+
+f5<- glmmadmb (counts ~ cycle + (1|colony), data = walk, zeroInflation = TRUE, family = "poisson")
+summary(f5) #AIC 60.4 
+
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f5, add.smooth=FALSE, which=1)
+E<-resid(f5)
+hist(E, xlab="Residuals", main="")
+plot(walk$cycle, E, xlab="cycle", ylab="residuals")
+
+# the distribution of the residuals still doesnt look good
+
+# Zero inflated with neg binomial and colony as random factor
+
+f6<- glmmadmb (counts ~ cycle + (1|colony), data = walk, zeroInflation = TRUE, family = "nbinom")
+summary(f6) #AIC 62.4
+
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f5, add.smooth=FALSE, which=1)
+E<-resid(f6)
+hist(E, xlab="Residuals", main="")
+plot(walk$cycle, E, xlab="cycle", ylab="residuals")
+
+
+
+# Final model
+summary(f1)
+
+#conclusion: there is no difference on the number of individuals observed walking between day and night
+```
+### Binomial
+```{r}
+
+b1<-glmer(binom~cycle+(1|colony), data=walk, family=binomial)
+summary(b1)
+
+# Checking model residuals
+t1<-simulateResiduals(b1)
+plot(t1)
+
+plot_model(b1, type = "pred", terms=c("cycle"), show.data=F, show.p=T, axis.lim = c(0,1))  +
+  labs(x = "Time period", y = "Predicted Probability of Walking", title = NULL) +
+  theme_classic(base_size = 18)
+
+ggsave("Walking_binom.png",plot = last_plot(),width=8, height=6, units="in" )
+```
+
+
+
+
+## OUTSIDE
+
+### Counts
+```{r}
+out<-data %>% filter(beh=="F")
+
+ggplot(data=out, aes(x=cycle, y=counts))+geom_boxplot() +
+  geom_point(shape=1, alpha=0.3, size=2, color="red")+ 
+  geom_line(aes(group=colony),color="red",  alpha=0.3, size=0.7)+ 
+  scale_y_continuous(name="Number of individuals",  breaks=seq(0,20,5), limits=c(0,20))+
+  labs(x = "Time period", y = "Number of individuals", title = NULL) +
+  theme_classic(base_size = 18)
+
+ggsave("Out_counts.png",plot = last_plot(),width=8, height=6, units="in" )
+
+# GLMM with poisson
+f1<-glmer(counts~cycle+(1|colony), data=out, family=poisson)
+summary(f1) #AIC 39 Deviance: 33, resid df:57
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+plot(f1, add.smooth=FALSE, which=1)
+E<-resid(f1)
+hist(E, xlab="Residuals", main="")
+plot(out$cycle, E, xlab="cycle", ylab="residuals")
+
+f2<-glmmPQL(counts~cycle, random=~1|colony, family="poisson", data=out)
+summary(f2)
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+plot(f2, add.smooth=FALSE, which=1)
+E<-resid(f2)
+hist(E, xlab="Residuals", main="")
+plot(out$cycle, E, xlab="cycle", ylab="residuals")
+
+
+# There are many zeroes on day, and residuals dont look too good... trying negative binomial
+
+# GLMM negative binomial
+f3<-glm.nb(counts ~ cycle, data=out, na.action = na.omit)
+summary(f3) #Only used to get the theta value, but we need to include the random effect so f4 is more appropiate
+
+
+f4<-glmmPQL(counts~cycle, random=~1|colony, family=negative.binomial(theta=0.0459, link=log), data=out)
+summary(f4) 
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+plot(f4, add.smooth=FALSE, which=1)
+E<-resid(f4)
+hist(E, xlab="Residuals", main="")
+plot(out$cycle, E, xlab="cycle", ylab="residuals")
+
+# the distribution of the residuals still doesnt look good
+
+# Trying a different function for the same model
+
+f4a<-glmer.nb(counts~cycle+(1|colony), data=out)
+summary(f4a) #AIC 41 Deviance: 33, resid df:56
+
+m.glm <- glm.nb(counts ~ cycle, data=out, trace=TRUE)
+## The neg.binomial theta parameter:
+getME(f4a, "glmer.nb.theta")
+LL <- logLik(f4a)
+## mixed model has 1 additional parameter (RE variance)
+stopifnot(attr(LL,"df")==attr(logLik(m.glm),"df")+1)
+#plot(f4a, resid(.) ~ g)# works, as long as data 'dd' is found
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f4b, add.smooth=FALSE, which=1)
+E<-resid(f4a)
+hist(E, xlab="Residuals", main="")
+plot(out$cycle, E, xlab="cycle", ylab="residuals")
+
+# Using glmmTMB
+library(glmmTMB)
+f4b<-glmmTMB(counts~ cycle + (1|colony), data = out,
+        family = "nbinom2",
+        ziformula= ~ 1)
+summary(f4b) #AIC 41.3 Deviance:31.3, resid df:55
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f4b, add.smooth=FALSE, which=1)
+E<-resid(f4b)
+hist(E, xlab="Residuals", main="")
+plot(out$cycle, E, xlab="cycle", ylab="residuals")
+
+
+# Zero inflated with poisson and colony as random factor
+library(glmmADMB)
+
+f5<- glmmadmb (counts ~ cycle + (1|colony), data = out, zeroInflation = TRUE, family = "poisson")
+summary(f5) #AIC 39.3
+
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f5, add.smooth=FALSE, which=1)
+E<-resid(f5)
+hist(E, xlab="Residuals", main="")
+plot(out$cycle, E, xlab="cycle", ylab="residuals")
+
+# the distribution of the residuals still doesnt look good
+
+# Zero inflated with neg binomial and colony as random factor
+
+f6<- glmmadmb (counts ~ cycle + (1|colony), data = out, zeroInflation = TRUE, family = "nbinom")
+summary(f6) #AIC41.3
+
+
+
+op<-par(mfrow=c(2,2), mar=c(5,4,1,2))
+#plot(f5, add.smooth=FALSE, which=1)
+E<-resid(f6)
+hist(E, xlab="Residuals", main="")
+plot(out$cycle, E, xlab="cycle", ylab="residuals")
+
+
+
+# Final model
+summary(f1)
+
+plot_model(f1, type = "pred", terms=c("cycle"), show.data=F, show.p=T, axis.lim = c(0,1))+
+  #scale_y_continuous(name="Predicted probability of Peeking",  breaks=seq(0,100,10))  +
+  labs(x = "Time period", y = "Predicted Probability of Peeking", title = NULL) +
+  theme_classic(base_size = 18) 
+ggpredict(f1)
+```
+Conclusion: 
+There is no difference on the number of individuals outside between day and night, it is very close to zero in both cases
+
+### Binomial
+```{r}
+
+b1<-glmer(binom~cycle+(1|colony), data=out,family=binomial)
+summary(b1)
+
+# Checking model residuals
+t1<-simulateResiduals(b1)
+plot(t1)
+
+plot_model(b1, type = "pred", terms=c("cycle"), show.data=F, show.p=T, axis.lim = c(0,1))+
+  #scale_y_continuous(name="Predicted probability of Peeking",  breaks=seq(0,100,10))  +
+  labs(x = "Time period", y = "Predicted Probability of Peeking", title = NULL) +
+  theme_classic(base_size = 18) 
+
+
+ggsave("Outside_binom.png",plot = last_plot(),width=8, height=6, units="in" )
+
+ggpredict(b1)
+ggpredict(f6)
+
+```
+
+# PLOTTING ALL COUNTS TOGETHER
+```{r}
+all<-ggarrange(p1+rremove("ylab")+rremove("xlab"),p2+ rremove("ylab")+rremove("xlab") ,p3+ rremove("ylab")+rremove("xlab") ,p4+ rremove("ylab")+rremove("xlab"), labels=c("Peeking", "Chelaes", "Feeding", "Outside"), hjust=-2.3, common.legend = T, legend="bottom", align="hv")
+
+all
+
+annotate_figure(all, left=textGrob("Probability", rot=90, vjust=0.35, gp=gpar(cex = 1.5)),bottom = textGrob("Time of day", gp = gpar(cex = 1.5)))
+ggsave("All_counts.png",plot = last_plot(),width=8, height=8, units="in",bg = "white" )
+
+
+```
+
+
+
+
+
